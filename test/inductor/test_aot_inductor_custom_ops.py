@@ -15,6 +15,7 @@ from torch.export import Dim, export
 from torch.testing._internal import common_utils
 from torch.testing._internal.common_utils import (
     find_library_location,
+    HardwareClassification,
     IS_CI,
     IS_FBCODE,
     IS_MACOS,
@@ -544,6 +545,29 @@ class AOTInductorTestsTemplate:
         args = (torch.randn(4, 4, device=self.device),)
         self.check_model(m, args)
 
+    def test_custom_op_with_scalar_list_arg(self) -> None:
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                a = torch.ops.aoti_custom_ops.fn_with_scalar_list(x, [1.5, 2.5])
+                b = torch.ops.aoti_custom_ops.fn_with_scalar_list(x, [2, 3])
+                c = torch.ops.aoti_custom_ops.fn_with_scalar_list(x, [])
+                d = torch.ops.aoti_custom_ops.fn_with_scalar_list(x, [True, False])
+                return a, b, c, d
+
+        m = Model().to(device=self.device)
+        args = (torch.randn(2, 2, device=self.device),)
+        self.check_model(m, args)
+
+    def test_custom_op_with_optional_scalar_list_arg(self) -> None:
+        class Model(torch.nn.Module):
+            def forward(self, x):
+                fn = torch.ops.aoti_custom_ops.fn_with_optional_scalar_list
+                return fn(x, [1.5, 2.5]), fn(x, [2, 3]), fn(x, [])
+
+        m = Model().to(device=self.device)
+        args = (torch.randn(2, 2, device=self.device),)
+        self.check_model(m, args)
+
     @unittest.skipIf(IS_FBCODE, "unable to find library -laoti_custom_ops")
     def test_custom_op_square(self) -> None:
         class Model(torch.nn.Module):
@@ -584,6 +608,9 @@ class AOTInductorTestsTemplate:
 
 
 class AOTInductorLoggingTest(LoggingTestCase):
+    # No hw_classification: this file only runs with a GPU and Triton, or on macOS
+    # (see __main__).
+
     @make_logging_test(dynamic=logging.DEBUG)
     def test_shape_env_reuse(self, records):
         # make sure ShapeEnv is only created once and reused afterwards
@@ -604,6 +631,10 @@ class AOTInductorLoggingTest(LoggingTestCase):
 common_utils.instantiate_parametrized_tests(AOTInductorTestsTemplate)
 
 
+@unittest.skipIf(
+    IS_MACOS and not (IS_SANDCASTLE or IS_FBCODE),
+    "non-portable load_library call used in test",
+)
 class AOTICustomOpTestCase(TestCase):
     def setUp(self):
         if IS_SANDCASTLE or IS_FBCODE:
@@ -611,9 +642,9 @@ class AOTICustomOpTestCase(TestCase):
         elif IS_MACOS:
             raise unittest.SkipTest("non-portable load_library call used in test")
         else:
-            lib_file_path = find_library_location("libaoti_custom_ops.so")
-            if IS_WINDOWS:
-                lib_file_path = find_library_location("aoti_custom_ops.dll")
+            lib_file_path = find_library_location(
+                "aoti_custom_ops.dll" if IS_WINDOWS else "libaoti_custom_ops.so"
+            )
             if not os.path.exists(lib_file_path):
                 raise unittest.SkipTest("libaoti_custom_ops not built!")
             torch.ops.load_library(str(lib_file_path))
@@ -650,6 +681,8 @@ GPU_TEST_FAILURES = {
 
 
 class AOTInductorTestABICompatibleCpu(AOTICustomOpTestCase):
+    hw_classification = HardwareClassification.CPU
+
     device = "cpu"
     device_type = "cpu"
     check_model = check_model
@@ -669,6 +702,8 @@ copy_tests(
 
 @unittest.skipIf(sys.platform == "darwin", "No CUDA on MacOS")
 class AOTInductorTestABICompatibleGpu(AOTICustomOpTestCase):
+    hw_classification = HardwareClassification.ACCELERATOR
+
     device = GPU_TYPE
     device_type = GPU_TYPE
     check_model = check_model
