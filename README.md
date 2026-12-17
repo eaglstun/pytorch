@@ -14,6 +14,18 @@ This is [Eric Eaglstun's](https://github.com/eaglstun) fork of
 intended for upstream. It is not a distribution of PyTorch — build from source or
 use the official wheels.
 
+**MPS ConvTranspose3d.** [PR #8](https://github.com/eaglstun/pytorch/pull/8)
+adds a Metal fast path for certain contiguous FP32 inputs with a 2×2×2
+kernel and stride 2.
+Each input voxel contributes to a separate block of eight output values per
+channel, so the kernel can write directly to the output without an extra
+output-sized buffer. Other configurations continue to use the existing MPS path.
+
+On an Apple M4 Max, the forward pass was 11.82× faster than MPSGraph at
+32 channels and 17.05× faster at 64 channels for the two shapes in
+[upstream issue #194495](https://github.com/pytorch/pytorch/issues/194495).
+Both outputs matched MPSGraph bit for bit.
+
 **MPS reduction-kernel work.** This fork investigated torch 2.13 regressions in
 the native Metal `sum` / `nansum` / `mean` kernels at both extremes of reduction
 geometry. The local fix landed via
