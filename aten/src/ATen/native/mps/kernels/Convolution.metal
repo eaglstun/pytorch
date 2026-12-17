@@ -74,6 +74,61 @@ kernel void nchw_to_nhwc(
   }
 }
 
+// With kernel = stride = 2 each input voxel owns a disjoint 2x2x2 block.
+// Multiply [spatial, Cin] by [Cin, Cout * 8] and interleave the eight taps
+// directly into NCDHW output, avoiding an output-sized temporary.
+kernel void conv_transpose3d_stride2(
+    device const float* input,
+    device const float* weight,
+    device float2* output,
+    constant uint4& dims,
+    uint3 grid [[threadgroups_per_grid]],
+    uint3 group [[threadgroup_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]) {
+  constexpr uint M = kConvTranspose3dVoxels / 8;
+  constexpr uint N = kConvTranspose3dChannels;
+  const uint spatial = dims.x, width = dims.y, plane = dims.z, cin = dims.w;
+  const uint cout = grid.y * N;
+  const uint start = group.x * kConvTranspose3dVoxels;
+  const uint channel = group.y * N;
+  simdgroup_float8x8 acc[M][N];
+  for (uint i = 0; i < M; ++i) {
+    for (uint j = 0; j < N; ++j) {
+      acc[i][j] = simdgroup_float8x8(0);
+    }
+  }
+  for (uint k = 0; k < cin; k += 8) {
+    simdgroup_float8x8 x[M], w[N];
+    for (uint i = 0; i < M; ++i) {
+      const uint offset = (group.z * cin + k) * spatial + start + i * 8;
+      simdgroup_load(x[i], input + offset, spatial, 0, /*transpose=*/true);
+    }
+    for (uint j = 0; j < N; ++j) {
+      simdgroup_load(w[j], weight + (k * cout + channel + j) * 8, cout * 8);
+    }
+    for (uint i = 0; i < M; ++i) {
+      for (uint j = 0; j < N; ++j) {
+        simdgroup_multiply_accumulate(acc[i][j], x[i], w[j], acc[i][j]);
+      }
+    }
+  }
+
+  // Each lane owns two adjacent columns (the two width taps) of an 8x8
+  // fragment. Index the doubled spatial dimensions in units of float2.
+  const uint row = (lane / 4 & 4) + (lane / 2 % 4);
+  const uint dz = (lane / 8) % 2, dy = lane % 2;
+  for (uint i = 0; i < M; ++i) {
+    const uint pos = start + i * 8 + row;
+    const uint offset =
+        pos + (pos / width + dy) * width + 2 * (pos / plane + dz) * plane;
+    for (uint j = 0; j < N; ++j) {
+      const uint64_t c = uint64_t(group.z) * cout + channel + j;
+      output[c * spatial * 4 + offset] = float2(
+          acc[i][j].thread_elements()[0], acc[i][j].thread_elements()[1]);
+    }
+  }
+}
+
 // Implicit-GEMM conv3d on simdgroup_matrix per (batch, out-depth) plane; k
 // walks DHWIO order, geometry is runtime state, fp32 accumulation. IDX = long
 // widens the flat spatial index when a plane exceeds int32.

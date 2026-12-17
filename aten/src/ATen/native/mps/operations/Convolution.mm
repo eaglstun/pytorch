@@ -1463,6 +1463,33 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> mps_convolution_backward(const at
   return std::tuple<Tensor, Tensor, Tensor>{grad_input, grad_weight, grad_bias};
 }
 
+static Tensor conv_transpose3d_stride2(const Tensor& input, const Tensor& weight, IntArrayRef output_size) {
+  using namespace mps;
+  auto output = at::empty(output_size, input.options());
+  const auto width = input.size(4);
+  const auto plane = width * input.size(3);
+  const auto spatial = plane * input.size(2);
+  const std::array<uint32_t, 4> dims = {static_cast<uint32_t>(spatial),
+                                        static_cast<uint32_t>(width),
+                                        static_cast<uint32_t>(plane),
+                                        static_cast<uint32_t>(input.size(1))};
+  const auto grid =
+      MTLSizeMake(spatial / kConvTranspose3dVoxels, weight.size(1) / kConvTranspose3dChannels, input.size(0));
+  auto pipeline = lib.getPipelineStateForFunc("conv_transpose3d_stride2");
+  auto stream = getCurrentMPSStream();
+  dispatch_sync_with_rethrow(stream->queue(), ^() {
+    @autoreleasepool {
+      auto encoder = stream->commandEncoder();
+      getMPSProfiler().beginProfileKernel(pipeline, "conv_transpose3d_stride2", {input, weight}, stream);
+      [encoder setComputePipelineState:pipeline];
+      mtl_setArgs(encoder, input, weight, output, dims);
+      [encoder dispatchThreadgroups:grid threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+      getMPSProfiler().endProfileKernel(pipeline, stream);
+    }
+  });
+  return output;
+}
+
 static Tensor mps_convolution_transpose_forward(const Tensor& grad_output,
                                                 const Tensor& weight,
                                                 IntArrayRef padding,
@@ -1473,6 +1500,17 @@ static Tensor mps_convolution_transpose_forward(const Tensor& grad_output,
   auto input_size =
       conv_input_size(grad_output.sizes(), weight.sizes(), padding, output_padding, stride, dilation, groups);
   const auto output_memory_format = conv_backward_memory_format(grad_output, weight);
+  // The stride-2 kernel loads whole 8x8 fragments from packed NCDHW tensors.
+  if (grad_output.dim() == 5 && groups == 1 && grad_output.scalar_type() == kFloat && weight.scalar_type() == kFloat &&
+      output_memory_format == MemoryFormat::Contiguous && grad_output.is_contiguous() && weight.is_contiguous() &&
+      weight.sizes().slice(2) == IntArrayRef{2, 2, 2} && stride == IntArrayRef{2, 2, 2} &&
+      padding == IntArrayRef{0, 0, 0} && output_padding == IntArrayRef{0, 0, 0} && dilation == IntArrayRef{1, 1, 1} &&
+      grad_output.size(1) == weight.size(0) && weight.size(0) % 8 == 0 &&
+      weight.size(1) % kConvTranspose3dChannels == 0 && grad_output.numel() > 0 && weight.numel() > 0 &&
+      canUse32BitIndexMath(grad_output) && canUse32BitIndexMath(weight) &&
+      c10::multiply_integers(grad_output.sizes().slice(2)) % kConvTranspose3dVoxels == 0) {
+    return conv_transpose3d_stride2(grad_output, weight, input_size);
+  }
   return mps_convolution_backward_input(
       input_size, grad_output, weight, padding, stride, dilation, groups, false, output_memory_format);
 }

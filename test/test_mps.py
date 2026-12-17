@@ -15888,6 +15888,21 @@ class TestComplex(TestCase):
 class TestCommon(TestCase):
     exact_dtype = True
 
+    @parametrize("cin, cout, spatial", [
+        (32, 32, (8, 8, 6)),
+        (16, 6, (8, 3, 4)),  # A tile spans multiple depth planes.
+        (16, 6, (3, 3, 5)),  # Partial spatial tile.
+        (9, 6, (8, 3, 4)),
+        (16, 5, (8, 3, 4)),
+    ])
+    def test_conv_transpose3d_stride2(self, device, cin, cout, spatial):
+        x = torch.randn(2, cin, *spatial)
+        weight = torch.randn(cin, cout, 2, 2, 2)
+        expected = F.conv_transpose3d(x, weight, stride=2)
+        actual = F.conv_transpose3d(x.to(device), weight.to(device), stride=2)
+        self.assertTrue(actual.is_contiguous())
+        self.assertEqual(actual.cpu(), expected, atol=1e-5, rtol=1e-5)
+
     @parametrize("shape, dtype", [((2, 3, 4, 5, 6), torch.complex64), ((32, 8192), torch.complex64),
                                   ((8192,), torch.complex32), ((64, 128), torch.complex32)])
     def test_fftn_round_trip(self, device, shape, dtype):
