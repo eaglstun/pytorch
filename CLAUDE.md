@@ -55,14 +55,41 @@ For the local Apple Silicon MPS-only checkout, the verified setup and build are:
 
 ```bash
 .venv/bin/pip install -r requirements-build.txt
-USE_CUDA=0 USE_DISTRIBUTED=0 USE_MKLDNN=0 USE_OPENMP=0 \
+USE_CUDA=0 USE_DISTRIBUTED=1 USE_MKLDNN=0 USE_OPENMP=0 \
   BUILD_TEST=0 USE_FLASH_ATTENTION=0 \
   .venv/bin/pip install -e . -v --no-build-isolation
 ```
 
 `USE_OPENMP=0` is required on this machine unless Homebrew `libomp` is installed;
 without it, configuration looks for `/opt/homebrew/opt/libomp/lib/libomp.dylib`.
-This recipe was verified on 2026-08-31 with MPS built and available.
+Verified on 2026-08-31 with MPS built and available, and again on 2026-09-03 with
+`USE_DISTRIBUTED=1` (~20 min with a warm ccache).
+
+`USE_DISTRIBUTED` was `0` until 2026-09-03. **Do not set it back to `0`**: consumers of
+this checkout launch through `torchrun` over a **gloo** process group, and with
+distributed compiled out `torch.distributed.is_available()` returns `False`, which makes
+the build inference-only and silently unable to run training at all.
+
+Two traps when building anything that links against this checkout's torch — both cost
+real time on 2026-09-03 while building torchvision:
+
+- **pyenv 3.14.2 baked a dead SDK into sysconfig.** `LDSHARED`/`LDCXXSHARED` carry
+  `-isysroot .../MacOSX26.2.sdk`, which Xcode 26.5 removed, so C++ extensions fail to
+  link with `ld: library 'c++' not found`. CMake detects the SDK itself, so *torch*
+  builds fine and only setuptools-based extensions break. Exporting `SDKROOT` is not
+  enough — an explicit `-isysroot` wins — so rewrite the var:
+
+  ```bash
+  export LDCXXSHARED="$(python -c "import sysconfig;print(sysconfig.get_config_var('LDCXXSHARED'))" \
+    | sed "s|[^ ]*MacOSX26\.2\.sdk|$(xcrun --show-sdk-path)|g")"
+  ```
+
+- **The editable install splits Python code from the binaries.** `torch.__file__`
+  resolves into this source tree, so `torch.utils.cpp_extension.library_paths()` returns
+  `torch/lib` here — which can hold months-old libs while the live build sits in the
+  consuming venv's `site-packages`. Anything using that path links against the wrong
+  libtorch. Force the right one first, since the first `-L` wins:
+  `export LDFLAGS="-L<venv>/site-packages/torch/lib"`.
 
 # Testing
 
