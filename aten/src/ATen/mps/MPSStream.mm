@@ -67,6 +67,8 @@ MPSStream::MPSStream(Stream stream) : _stream(stream) {
 }
 
 MPSStream::~MPSStream() {
+  [_timingMarker release];
+  [_timingEvent release];
   [_queryEvent release];
   _queryEvent = nil;
   [_commandQueue release];
@@ -265,6 +267,29 @@ bool MPSStream::query() {
   return done;
 }
 
+void MPSStream::encodeTimingMarker() {
+  // A signal-only buffer's GPUEndTime can be later than the next kernel's
+  // on macOS 27. Give every timing boundary actual GPU work and order those
+  // writes across command buffers with a device-local event.
+  if (!_timingMarker) {
+    _timingMarker = [device() newBufferWithLength:sizeof(uint32_t) options:MTLResourceStorageModePrivate];
+    TORCH_CHECK(_timingMarker, "Failed to allocate MPS timing marker");
+  }
+  if (!_timingEvent) {
+    _timingEvent = [device() newEvent];
+    TORCH_CHECK(_timingEvent, "Failed to create MPS timing event");
+  }
+  auto buffer = commandBuffer();
+  if (_timingValue) {
+    [buffer encodeWaitForEvent:_timingEvent value:_timingValue];
+  }
+  auto blit = [buffer blitCommandEncoder];
+  [blit fillBuffer:_timingMarker range:NSMakeRange(0, sizeof(uint32_t)) value:0];
+  [blit endEncoding];
+  [buffer encodeSignalEvent:_timingEvent value:++_timingValue];
+  markWorkEncoded();
+}
+
 bool MPSStream::encodeQuerySignalIfNeeded() {
   // `_hasWorkSinceQuerySignal` is set wherever work is encoded (see
   // `markWorkEncoded`). So if it is false, no new work has been enqueued.
@@ -382,6 +407,10 @@ void MPSStream::checkLastError() {
     std::swap(cb_error, _commandBufferError);
   }
   if (cb_error) {
+    // A failed command buffer may have skipped its timing signal.
+    [_timingEvent release];
+    _timingEvent = nil;
+    _timingValue = 0;
     const auto msg = "MPS command buffer execution failed: " + cb_error->message +
         ". This error may have been asynchronously reported, so the stack trace below might be incorrect.";
     TORCH_CHECK_WITH(OutOfMemoryError, !cb_error->is_oom, msg);
