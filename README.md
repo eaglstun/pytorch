@@ -14,6 +14,17 @@ This is [Eric Eaglstun's](https://github.com/eaglstun) fork of
 intended for upstream. It is not a distribution of PyTorch — build from source or
 use the official wheels.
 
+**MPS event timing.** [PR #9](https://github.com/eaglstun/pytorch/pull/9)
+fixes an [`elapsed_time` error](https://github.com/pytorch/pytorch/issues/209860)
+that could occur when recording back-to-back events on the same stream.
+Each timing-enabled event now records an ordered GPU write so Metal reports
+timestamps in the order the events were recorded.
+
+On an Apple M4 Max running macOS 27.2.1, a stress test found no reversed
+timestamps across 72,000 intervals. The extra work matters for short timings.
+With eight empty event pairs per synchronization, median wall time per pair
+rose from 9.0 to 53.3 µs. Events with timing disabled skip the write.
+
 **MPS ConvTranspose3d.** [PR #8](https://github.com/eaglstun/pytorch/pull/8)
 adds a Metal fast path for certain contiguous FP32 inputs with a 2×2×2
 kernel and stride 2.

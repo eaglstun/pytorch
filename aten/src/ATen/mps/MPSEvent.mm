@@ -29,6 +29,9 @@ void MPSEvent::recordLocked(bool syncEvent, MPSStream* stream) {
   m_signal_stream = m_stream;
   // active encoders must end before encoding or waiting
   m_stream->endKernelCoalescing();
+  if (m_enable_timing) {
+    m_stream->encodeTimingMarker();
+  }
   const uint64_t signalCounter = ++m_signalCounter;
   if (syncEvent) {
     // If there's pending work, encode a query signal before this event's
@@ -83,7 +86,7 @@ void MPSEvent::record(bool needsLock, bool syncEvent, MPSStream* stream) {
     return;
   }
   MPSStream* dispatch_stream = stream ? stream : m_stream;
-  dispatch_sync(dispatch_stream->queue(), ^() {
+  dispatch_sync_with_rethrow(dispatch_stream->queue(), ^() {
     @autoreleasepool {
       recordLocked(syncEvent, stream);
     }

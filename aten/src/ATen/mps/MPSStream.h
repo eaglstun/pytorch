@@ -27,6 +27,7 @@ C10_DIAGNOSTIC_POP()
 typedef MPSCommandBuffer* MPSCommandBuffer_t;
 typedef id<MTLCommandQueue> MTLCommandQueue_t;
 typedef id<MTLComputeCommandEncoder> MTLComputeCommandEncoder_t;
+typedef id<MTLEvent> MTLEvent_t;
 typedef id<MTLSharedEvent> MTLSharedEvent_t;
 typedef id<MTLDevice> MTLDevice_t;
 typedef id<MTLBuffer> MTLBuffer_t;
@@ -38,6 +39,7 @@ typedef void* MPSGraphExecutionDescriptor;
 typedef void* MPSGraphCompilationDescriptor;
 typedef void* MTLCommandQueue_t;
 typedef void* MTLComputeCommandEncoder_t;
+typedef void* MTLEvent_t;
 typedef void* MTLSharedEvent_t;
 typedef void* MTLDevice_t;
 typedef void* MTLBuffer_t;
@@ -114,6 +116,9 @@ class TORCH_API MPSStream {
   // not encoded and returns false, and the caller does not need to commit.
   bool encodeQuerySignalIfNeeded();
 
+  // Encode an ordered GPU timestamp boundary on the stream's serial queue.
+  void encodeTimingMarker();
+
   // Any caller that encodes work into `commandBuffer` must call this function
   // so that `query` detects the newly encoded work.
   void markWorkEncoded() {
@@ -170,6 +175,10 @@ class TORCH_API MPSStream {
   };
   std::mutex _commandBufferErrorMutex;
   std::optional<CommandBufferError> _commandBufferError;
+
+  MTLBuffer_t _timingMarker = nil;
+  MTLEvent_t _timingEvent = nil;
+  uint64_t _timingValue = 0;
 
   // use synchronize() to access any of these commit functions outside MPSStream
   void commit();

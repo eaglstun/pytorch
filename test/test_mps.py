@@ -9443,6 +9443,23 @@ for dtype, tol in {tols}.items():
             self.assertGreaterEqual(elapsed_time, 0.0)
             self.assertLess(elapsed_time, 1000.0)
 
+    @parametrize("stream", ["default", "pool"])
+    def test_mps_event_back_to_back_timing(self, stream):
+        with torch.mps.stream(self._get_stream_by_name(stream)):
+            events = [torch.mps.Event(enable_timing=True) for _ in range(16)]
+            x = torch.ones(1024, device="mps")
+            for _ in range(10):
+                # Alternate a kernel and an empty window without synchronizing between pairs.
+                for i, event in enumerate(events):
+                    if i % 4 == 1:
+                        x.mul_(1.0001)
+                    event.record()
+                events[-1].synchronize()
+                for start, end in itertools.pairwise(events):
+                    self.assertGreaterEqual(start.elapsed_time(end), 0.0)
+            with self.assertRaisesRegex(RuntimeError, "was not recorded after"):
+                events[-1].elapsed_time(events[0])
+
     @parametrize("start_timing,end_timing", [(False, True), (True, False)])
     def test_mps_event_elapsed_time_requires_timing(self, start_timing, end_timing):
         start_event = torch.mps.Event(enable_timing=start_timing)
