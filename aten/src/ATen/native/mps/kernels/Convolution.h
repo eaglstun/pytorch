@@ -1,6 +1,9 @@
 #pragma once
 #include <c10/metal/common.h>
 
+C10_METAL_CONSTEXPR uint32_t kConvTranspose3dVoxels = 32;
+C10_METAL_CONSTEXPR uint32_t kConvTranspose3dChannels = 2;
+
 // Outputs each conv1d_depthwise thread keeps in registers, so every weight
 // tap is loaded once per 8 outputs.
 C10_METAL_CONSTEXPR int32_t kConv1dDepthwiseOutputsPerThread = 8;
